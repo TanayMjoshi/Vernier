@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/TanayMjoshi/Vernier/main/install.sh | sh
 #
 # Environment variables:
-#   VERNIER_VERSION      release tag to install, e.g. v0.1.0 (default: latest)
+#   VERNIER_VERSION      release tag to install, e.g. v0.2.0 (default: latest)
 #   VERNIER_INSTALL_DIR  where to put the binary (default: ~/.local/bin)
 #
 # Works on Linux (x86_64, arm64), macOS (Intel, Apple Silicon) and Windows

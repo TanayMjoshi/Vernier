@@ -45,7 +45,7 @@ inputs:
     required: false
     default: "."
   version:
-    description: Vernier release to install, e.g. v0.1.0. Defaults to the version of this action, or the latest release.
+    description: Vernier release to install, e.g. v0.2.0. Defaults to the version of this action, or the latest release.
     required: false
   install:
     description: Set to "false" to use a vernier binary already on PATH.
@@ -69,7 +69,7 @@ runs:
       run: |
         version="$INPUT_VERSION"
         if [ -z "$version" ]; then
-          # Pinned with @v0.1.0? Install that release. Pinned to a branch or SHA? Use latest.
+          # Pinned to a release tag (@vX.Y.Z)? Install that release. Pinned to a branch or SHA? Use latest.
           case "$ACTION_REF" in
             v[0-9]*) version="$ACTION_REF" ;;
             *) version=latest ;;

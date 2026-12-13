@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag like v0.1.0 (or publishing a release for it in the GitHub UI)
+# Pushing a tag like vX.Y.Z (or publishing a release for it in the GitHub UI)
 # builds binaries for every platform and attaches them to the GitHub Release. On pull requests that touch the release machinery,
 # the same builds run (without publishing) so breakage shows up before a tag.
 on:
