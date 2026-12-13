@@ -1,11 +1,14 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds binaries for every platform and publishes a
-# GitHub Release with them. On pull requests that touch the release machinery,
+# Pushing a tag like v0.1.0 (or publishing a release for it in the GitHub UI)
+# builds binaries for every platform and attaches them to the GitHub Release. On pull requests that touch the release machinery,
 # the same builds run (without publishing) so breakage shows up before a tag.
 on:
   push:
     tags: ["v*"]
+  # Also fires when a release is published from the GitHub web UI.
+  release:
+    types: [published]
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -16,6 +19,10 @@ on:
 
 permissions:
   contents: read
+
+# A UI release fires both "push" (tag) and "release"; run one at a time per ref.
+concurrency:
+  group: release-${{ github.ref }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -120,4 +127,10 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            # Release already exists (created in the UI): attach or refresh the binaries.
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi
