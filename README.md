@@ -43,11 +43,17 @@ them: they check *what* the agent answered, Vernier checks *how* it got there.
 
 ## Install
 
+Linux and macOS (also Windows under Git Bash):
+
 ```bash
-cargo install --git https://github.com/TanayMjoshi/Vernier
+curl -fsSL https://raw.githubusercontent.com/TanayMjoshi/Vernier/main/install.sh | sh
 ```
 
-Prebuilt binaries are planned.
+This installs a single static binary to `~/.local/bin` after checking its SHA-256.
+Set `VERNIER_VERSION=v0.1.0` to pin a release or `VERNIER_INSTALL_DIR` to change the
+location. You can also download an archive for your platform from
+[Releases](https://github.com/TanayMjoshi/Vernier/releases) (Windows: the `.zip`), or
+build from source with `cargo install --git https://github.com/TanayMjoshi/Vernier`.
 
 ## Try it in 30 seconds (no API keys)
 
@@ -115,12 +121,43 @@ a hard-coded endpoint.
 The simplest setup: record a baseline on `main`, commit it, and gate every PR.
 
 ```yaml
-- run: cargo install --git https://github.com/TanayMjoshi/Vernier
-- run: vernier gate --baseline baselines/main.parquet --markdown-out vernier-report.md -- pytest evals/
+# .github/workflows/agent-evals.yml
+on: pull_request
+jobs:
+  vernier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - uses: TanayMjoshi/Vernier@v0.1.0
+        with:
+          baseline: baselines/main.parquet
+          command: pytest evals/
 ```
 
-On GitHub Actions the markdown report is also added to the job summary page
-automatically, with collapsible details for every looping trace.
+The report shows up on the job summary page, with collapsible details for every
+looping trace, and is also written to `vernier-report.md` (output `report`) if you
+want to post it as a PR comment.
+
+| Input | Default | |
+|---|---|---|
+| `command` | | Command that runs your suite (gate, record) |
+| `mode` | `gate` | `gate`, `record` or `diff` |
+| `baseline` | | Baseline run file (gate, diff) |
+| `candidate` | | Candidate run file (diff) |
+| `out` | `vernier-run.parquet` | Where `record` writes |
+| `save-candidate` | | Also save the candidate run during `gate` |
+| `config` | `./vernier.toml` if present | Config file |
+| `markdown-out` | `vernier-report.md` | Markdown report path |
+| `strict` | `false` | Fail on "too few samples" |
+| `args` | | Extra flags for vernier |
+| `working-directory` | `.` | Where to run |
+| `version` | the action's tag, else latest | Vernier release to install |
+
+To refresh the baseline, run the action with `mode: record` and
+`out: baselines/main.parquet` on `main`, then commit the file.
 
 ## Commands
 
@@ -202,10 +239,9 @@ explaining its design choices.
 
 - More detectors: `retry_storm`, `step_explosion`
 - JUnit XML output
-- Prebuilt binaries and a GitHub Action
 - `vernier serve`: a long-running collector with a write-ahead log, for baselines
   built from production traffic
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your option.
+Licensed under the [Apache License 2.0](LICENSE).

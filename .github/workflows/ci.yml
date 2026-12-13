@@ -54,3 +54,45 @@ jobs:
             python3 examples/fake_agent.py --seed 3 --token-scale 1.4 --loop-rate 0.1
           code=$?
           test "$code" -eq 1
+
+  # Exercise action.yml end to end with a locally built binary.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release && echo "$PWD/target/release" >> "$GITHUB_PATH"
+      - name: record
+        uses: ./
+        with:
+          install: "false"
+          mode: record
+          out: base.parquet
+          command: python3 examples/fake_agent.py --seed 1
+      - name: gate (unchanged, must pass)
+        uses: ./
+        with:
+          install: "false"
+          baseline: base.parquet
+          save-candidate: cand.parquet
+          command: python3 examples/fake_agent.py --seed 2
+      - name: diff
+        uses: ./
+        with:
+          install: "false"
+          mode: diff
+          baseline: base.parquet
+          candidate: cand.parquet
+      - name: gate (regressed, must fail)
+        id: regressed
+        continue-on-error: true
+        uses: ./
+        with:
+          install: "false"
+          baseline: base.parquet
+          command: python3 examples/fake_agent.py --seed 3 --token-scale 1.4 --loop-rate 0.1
+      - name: check the regressed gate failed
+        run: |
+          test "${{ steps.regressed.outcome }}" = failure
+          grep -q "Vernier: FAIL" vernier-report.md

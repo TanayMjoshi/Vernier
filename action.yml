@@ -1,0 +1,130 @@
+name: Vernier agent regression gate
+description: Fail CI when an AI agent's behaviour regresses (token bloat, extra steps, tool loops), using plain OpenTelemetry traces.
+author: Tanay Joshi
+branding:
+  icon: activity
+  color: purple
+
+inputs:
+  command:
+    description: Command that runs your agent suite, e.g. "pytest evals/". Required for gate and record.
+    required: false
+  mode:
+    description: "gate (run command and compare with baseline), record (run command and save a run file) or diff (compare two run files)."
+    required: false
+    default: gate
+  baseline:
+    description: Baseline run file (gate, diff).
+    required: false
+  candidate:
+    description: Candidate run file (diff only).
+    required: false
+  out:
+    description: Where record writes the run file.
+    required: false
+    default: vernier-run.parquet
+  save-candidate:
+    description: Also save the candidate run here during gate (useful as an artifact).
+    required: false
+  config:
+    description: Path to vernier.toml. Defaults to ./vernier.toml if it exists.
+    required: false
+  markdown-out:
+    description: Where to write the markdown report (gate, diff).
+    required: false
+    default: vernier-report.md
+  strict:
+    description: Fail when a metric has too few samples, instead of warning.
+    required: false
+    default: "false"
+  args:
+    description: Extra arguments passed to vernier before the command.
+    required: false
+  working-directory:
+    description: Directory to run in.
+    required: false
+    default: "."
+  version:
+    description: Vernier release to install, e.g. v0.1.0. Defaults to the version of this action, or the latest release.
+    required: false
+  install:
+    description: Set to "false" to use a vernier binary already on PATH.
+    required: false
+    default: "true"
+
+outputs:
+  report:
+    description: Path to the markdown report (gate, diff).
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install vernier
+      if: inputs.install == 'true'
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        version="$INPUT_VERSION"
+        if [ -z "$version" ]; then
+          # Pinned with @v0.1.0? Install that release. Pinned to a branch or SHA? Use latest.
+          case "$ACTION_REF" in
+            v[0-9]*) version="$ACTION_REF" ;;
+            *) version=latest ;;
+          esac
+        fi
+        VERNIER_VERSION="$version" VERNIER_INSTALL_DIR="$RUNNER_TEMP/vernier-bin" sh "$GITHUB_ACTION_PATH/install.sh"
+        echo "$RUNNER_TEMP/vernier-bin" >> "$GITHUB_PATH"
+
+    - name: Run vernier
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      # Inputs go through env vars, never pasted into the script, so a value
+      # containing quotes or $(...) can't inject shell code.
+      env:
+        MODE: ${{ inputs.mode }}
+        COMMAND: ${{ inputs.command }}
+        BASELINE: ${{ inputs.baseline }}
+        CANDIDATE: ${{ inputs.candidate }}
+        OUT: ${{ inputs.out }}
+        SAVE_CANDIDATE: ${{ inputs.save-candidate }}
+        CONFIG: ${{ inputs.config }}
+        MARKDOWN_OUT: ${{ inputs.markdown-out }}
+        STRICT: ${{ inputs.strict }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        need() { [ -n "$2" ] || { echo "::error::vernier action: input '$1' is required for mode '$MODE'"; exit 2; }; }
+        args=()
+        case "$MODE" in
+          gate)
+            need baseline "$BASELINE"; need command "$COMMAND"
+            args=(gate --baseline "$BASELINE")
+            [ -n "$SAVE_CANDIDATE" ] && args+=(--save-candidate "$SAVE_CANDIDATE")
+            ;;
+          record)
+            need command "$COMMAND"
+            args=(record --out "$OUT")
+            ;;
+          diff)
+            need baseline "$BASELINE"; need candidate "$CANDIDATE"
+            args=(diff "$BASELINE" "$CANDIDATE")
+            ;;
+          *) echo "::error::vernier action: unknown mode '$MODE' (use gate, record or diff)"; exit 2 ;;
+        esac
+        if [ "$MODE" != record ]; then
+          [ -n "$CONFIG" ] && args+=(--config "$CONFIG")
+          [ -n "$MARKDOWN_OUT" ] && args+=(--markdown-out "$MARKDOWN_OUT") && echo "report=$MARKDOWN_OUT" >> "$GITHUB_OUTPUT"
+          [ "$STRICT" = true ] && args+=(--strict)
+        fi
+        if [ -n "$EXTRA_ARGS" ]; then
+          read -r -a extra <<< "$EXTRA_ARGS"
+          args+=("${extra[@]}")
+        fi
+        if [ "$MODE" != diff ]; then
+          args+=(-- bash -c "$COMMAND")
+        fi
+        echo "+ vernier ${args[*]}"
+        vernier "${args[@]}"
