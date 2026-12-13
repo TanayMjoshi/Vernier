@@ -3,10 +3,10 @@
 use std::fmt::Write;
 
 use crate::config::Mode;
-use crate::gate::{GateReport, LoopResult, MetricResult, Status, Verdict};
+use crate::gate::{DetectorResult, GateReport, MetricResult, Status, Verdict};
 use crate::stats::DeltaKind;
 
-/// How many looping traces to list before summarizing the rest.
+/// How many flagged traces to list per detector before summarizing the rest.
 const MAX_FINDINGS_SHOWN: usize = 10;
 /// How many tool calls of a looping trace's sequence to print.
 const MAX_SEQUENCE_SHOWN: usize = 20;
@@ -130,7 +130,7 @@ pub fn terminal(r: &GateReport) -> String {
         let _ = writeln!(out, "{}", line(&cells));
     }
     if let Some(l) = &r.tool_loop {
-        let _ = writeln!(out, "\n{}", loop_summary(l));
+        let _ = writeln!(out, "\n{}", detector_summary("tool_loop", "loop", l));
         for f in l.findings.iter().take(MAX_FINDINGS_SHOWN) {
             let _ = writeln!(
                 out,
@@ -148,18 +148,44 @@ pub fn terminal(r: &GateReport) -> String {
             );
         }
     }
+    if let Some(s) = &r.retry_storm {
+        let _ = writeln!(
+            out,
+            "\n{}",
+            detector_summary("retry_storm", RETRY_STORM_VERB, s)
+        );
+        for f in s.findings.iter().take(MAX_FINDINGS_SHOWN) {
+            let _ = writeln!(
+                out,
+                "  trace {}: {}",
+                f.trace_id,
+                f.describe().replace('`', "")
+            );
+        }
+        if s.findings.len() > MAX_FINDINGS_SHOWN {
+            let _ = writeln!(
+                out,
+                "  ... and {} more",
+                s.findings.len() - MAX_FINDINGS_SHOWN
+            );
+        }
+    }
     let _ = writeln!(out, "\nresult: {}", verdict_label(r.verdict));
     out
 }
 
-fn loop_summary(l: &LoopResult) -> String {
+const RETRY_STORM_VERB: &str = "have a retry storm";
+
+/// The one-line summary every detector gets, e.g.
+/// `tool_loop: 2/60 candidate traces loop (baseline 0/60): REGRESSED`.
+fn detector_summary<F>(name: &str, verb: &str, d: &DetectorResult<F>) -> String {
     format!(
-        "tool_loop: {}/{} candidate traces loop (baseline {}/{}): {}",
-        l.cand_flagged,
-        l.cand_total,
-        l.base_flagged,
-        l.base_total,
-        status_label(l.status, l.mode)
+        "{name}: {}/{} candidate traces {verb} (baseline {}/{}): {}",
+        d.cand_flagged,
+        d.cand_total,
+        d.base_flagged,
+        d.base_total,
+        status_label(d.status, d.mode)
     )
 }
 
@@ -194,7 +220,7 @@ pub fn markdown(r: &GateReport) -> String {
         );
     }
     if let Some(l) = &r.tool_loop {
-        let _ = writeln!(out, "\n**{}**", loop_summary(l));
+        let _ = writeln!(out, "\n**{}**", detector_summary("tool_loop", "loop", l));
         if !l.findings.is_empty() {
             let _ = writeln!(
                 out,
@@ -215,9 +241,117 @@ pub fn markdown(r: &GateReport) -> String {
             let _ = writeln!(out, "\n</details>");
         }
     }
+    if let Some(s) = &r.retry_storm {
+        let summary = detector_summary("retry_storm", RETRY_STORM_VERB, s);
+        let _ = writeln!(out, "\n**{summary}**");
+        if !s.findings.is_empty() {
+            let _ = writeln!(
+                out,
+                "\n<details><summary>{} trace(s) with a retry storm</summary>\n",
+                s.findings.len()
+            );
+            for f in s.findings.iter().take(MAX_FINDINGS_SHOWN) {
+                let _ = writeln!(out, "- `{}`: {}", f.trace_id, f.describe());
+            }
+            if s.findings.len() > MAX_FINDINGS_SHOWN {
+                let _ = writeln!(
+                    out,
+                    "- ... and {} more",
+                    s.findings.len() - MAX_FINDINGS_SHOWN
+                );
+            }
+            let _ = writeln!(out, "\n</details>");
+        }
+    }
     let _ = writeln!(
         out,
         "\n<sub>A metric regresses only if its increase is above tolerance **and** the 95% bootstrap interval excludes zero.</sub>"
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detectors::RetryStormFinding;
+    use crate::span::SpanKind;
+
+    fn finding(i: usize) -> RetryStormFinding {
+        RetryStormFinding {
+            trace_id: format!("{i:032x}"),
+            kind: SpanKind::Tool,
+            name: "web_search".into(),
+            count: 3,
+            parent_span_id: Some("00000000000000aa".into()),
+        }
+    }
+
+    fn report_with_storms(flagged: usize, status: Status, mode: Mode) -> GateReport {
+        GateReport {
+            base_traces: 60,
+            cand_traces: 60,
+            metrics: vec![],
+            tool_loop: None,
+            retry_storm: Some(DetectorResult {
+                mode,
+                base_flagged: 0,
+                base_total: 60,
+                cand_flagged: flagged,
+                cand_total: 60,
+                findings: (0..flagged).map(finding).collect(),
+                status,
+            }),
+            verdict: Verdict::Warn,
+        }
+    }
+
+    #[test]
+    fn terminal_lists_retry_storms() {
+        let out = terminal(&report_with_storms(2, Status::Regressed, Mode::Warn));
+        assert!(out.contains(
+            "retry_storm: 2/60 candidate traces have a retry storm (baseline 0/60): REGRESSED (warn)"
+        ));
+        assert!(out.contains(
+            "  trace 00000000000000000000000000000001: tool web_search failed 3x in a row under span 00000000000000aa"
+        ));
+        assert!(out.contains("result: PASS with warnings"));
+    }
+
+    #[test]
+    fn markdown_lists_retry_storms_in_a_details_block() {
+        let md = markdown(&report_with_storms(2, Status::Regressed, Mode::Fail));
+        assert!(md.contains(
+            "**retry_storm: 2/60 candidate traces have a retry storm (baseline 0/60): REGRESSED**"
+        ));
+        assert!(md.contains("<summary>2 trace(s) with a retry storm</summary>"));
+        assert!(md.contains(
+            "- `00000000000000000000000000000000`: tool `web_search` failed 3x in a row under span 00000000000000aa"
+        ));
+    }
+
+    #[test]
+    fn a_clean_run_shows_the_summary_line_only() {
+        let r = report_with_storms(0, Status::Pass, Mode::Warn);
+        assert!(
+            terminal(&r).contains(
+                "retry_storm: 0/60 candidate traces have a retry storm (baseline 0/60): ok"
+            )
+        );
+        assert!(!markdown(&r).contains("<details>"));
+    }
+
+    #[test]
+    fn long_lists_of_findings_are_cut_off() {
+        let r = report_with_storms(13, Status::Regressed, Mode::Warn);
+        assert!(terminal(&r).contains("  ... and 3 more"));
+        assert!(markdown(&r).contains("- ... and 3 more"));
+    }
+
+    #[test]
+    fn a_detector_that_is_off_is_not_mentioned() {
+        let mut r = report_with_storms(0, Status::Pass, Mode::Off);
+        r.retry_storm = None;
+        assert!(!terminal(&r).contains("retry_storm"));
+        assert!(!markdown(&r).contains("retry_storm"));
+    }
 }
