@@ -42,7 +42,7 @@ result: FAIL
 Vernier sits next to output-quality tools like promptfoo or DeepEval, not instead of
 them: they check *what* the agent answered, Vernier checks *how* it got there.
 
-> Status: v0.1, early. The run file format may still change. Feedback and issues welcome.
+> Status: v0.2, early. The run file format may still change. Feedback and issues welcome.
 
 ## Install
 
@@ -53,7 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/TanayMjoshi/Vernier/main/install.sh
 ```
 
 This installs a single static binary to `~/.local/bin` after checking its SHA-256.
-Set `VERNIER_VERSION=v0.1.0` to pin a release or `VERNIER_INSTALL_DIR` to change the
+Set `VERNIER_VERSION=v0.2.0` to pin a release or `VERNIER_INSTALL_DIR` to change the
 location. You can also download an archive for your platform from
 [Releases](https://github.com/TanayMjoshi/Vernier/releases) (Windows: the `.zip`), or
 build from source with `cargo install --git https://github.com/TanayMjoshi/Vernier`.
@@ -134,7 +134,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - uses: TanayMjoshi/Vernier@v0.1.0
+      - uses: TanayMjoshi/Vernier@v0.2.0
         with:
           baseline: baselines/main.parquet
           command: pytest evals/
