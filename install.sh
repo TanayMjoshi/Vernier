@@ -93,7 +93,10 @@ if [ "$ext" = zip ]; then
   if command -v unzip > /dev/null 2>&1; then
     unzip -q "$tmp/$asset" -d "$tmp"
   else
-    powershell.exe -NoProfile -Command "Expand-Archive -Path '$tmp/$asset' -DestinationPath '$tmp'"
+    # Git Bash ships without unzip; PowerShell can extract, but needs Windows paths.
+    wtmp="$tmp"
+    command -v cygpath > /dev/null 2>&1 && wtmp="$(cygpath -w "$tmp")"
+    powershell.exe -NoProfile -Command "Expand-Archive -Path '$wtmp\\$asset' -DestinationPath '$wtmp'"
   fi
 else
   tar -xzf "$tmp/$asset" -C "$tmp"
