@@ -1,7 +1,7 @@
 //! Compare a candidate run against a baseline and decide pass / fail.
 
 use crate::config::{Config, MetricConfig, Mode};
-use crate::detectors::{LoopFinding, detect_tool_loop};
+use crate::detectors::{LoopFinding, RetryStormFinding, detect_retry_storm, detect_tool_loop};
 use crate::span::NormalizedSpan;
 use crate::stats::{BootstrapConfig, DeltaKind, Statistic, bootstrap_delta};
 use crate::trace::{TraceSummary, summarize};
@@ -36,14 +36,18 @@ pub struct MetricResult {
     pub note: Option<String>,
 }
 
+/// What one detector found across both runs. `F` is the detector's own
+/// finding type ([`LoopFinding`], [`RetryStormFinding`]); everything else is
+/// the same for every detector.
 #[derive(Debug, Clone)]
-pub struct LoopResult {
+pub struct DetectorResult<F> {
     pub mode: Mode,
     pub base_flagged: usize,
     pub base_total: usize,
     pub cand_flagged: usize,
     pub cand_total: usize,
-    pub findings: Vec<LoopFinding>,
+    /// One finding per flagged candidate trace.
+    pub findings: Vec<F>,
     pub status: Status,
 }
 
@@ -59,7 +63,9 @@ pub struct GateReport {
     pub base_traces: usize,
     pub cand_traces: usize,
     pub metrics: Vec<MetricResult>,
-    pub tool_loop: Option<LoopResult>,
+    /// `None` when the detector's mode is "off".
+    pub tool_loop: Option<DetectorResult<LoopFinding>>,
+    pub retry_storm: Option<DetectorResult<RetryStormFinding>>,
     pub verdict: Verdict,
 }
 
@@ -144,45 +150,69 @@ pub fn evaluate(
         }
     }
 
-    let tool_loop = (cfg.detectors.tool_loop.mode != Mode::Off).then(|| {
-        let lc = &cfg.detectors.tool_loop;
-        let base_flagged = base
-            .iter()
-            .filter(|t| detect_tool_loop(t, lc).is_some())
-            .count();
-        let findings: Vec<LoopFinding> = cand
-            .iter()
-            .filter_map(|t| detect_tool_loop(t, lc))
-            .collect();
-        // A loop rate that was already in the baseline (say, a tool that
-        // legitimately polls) shouldn't fail every future PR. Only flag when
-        // the candidate loops in a larger share of traces than the baseline.
-        let base_rate = base_flagged as f64 / base.len().max(1) as f64;
-        let cand_rate = findings.len() as f64 / cand.len().max(1) as f64;
-        let status = if !findings.is_empty() && cand_rate > base_rate {
-            Status::Regressed
-        } else {
-            Status::Pass
-        };
-        LoopResult {
-            mode: lc.mode,
-            base_flagged,
-            base_total: base.len(),
-            cand_flagged: findings.len(),
-            cand_total: cand.len(),
-            findings,
-            status,
-        }
+    let d = &cfg.detectors;
+    let tool_loop = run_detector(d.tool_loop.mode, &base, &cand, |t| {
+        detect_tool_loop(t, &d.tool_loop)
+    });
+    let retry_storm = run_detector(d.retry_storm.mode, &base, &cand, |t| {
+        detect_retry_storm(t, &d.retry_storm)
     });
 
-    let verdict = verdict(&metrics, tool_loop.as_ref(), cfg.gate.strict);
+    // Everything that can move the verdict, as (how strict, what happened).
+    let mut outcomes: Vec<(Mode, Status)> = metrics.iter().map(|m| (m.mode, m.status)).collect();
+    if let Some(r) = &tool_loop {
+        outcomes.push((r.mode, r.status));
+    }
+    if let Some(r) = &retry_storm {
+        outcomes.push((r.mode, r.status));
+    }
+    let verdict = verdict(&outcomes, cfg.gate.strict);
+
     GateReport {
         base_traces: base.len(),
         cand_traces: cand.len(),
         metrics,
         tool_loop,
+        retry_storm,
         verdict,
     }
+}
+
+/// Run one detector over both runs and compare how often it fires.
+///
+/// `detect` looks at a single trace and returns a finding or `None`. Returns
+/// `None` when the detector is switched off.
+fn run_detector<F>(
+    mode: Mode,
+    base: &[TraceSummary],
+    cand: &[TraceSummary],
+    detect: impl Fn(&TraceSummary) -> Option<F>,
+) -> Option<DetectorResult<F>> {
+    if mode == Mode::Off {
+        return None;
+    }
+    let base_flagged = base.iter().filter(|t| detect(t).is_some()).count();
+    let findings: Vec<F> = cand.iter().filter_map(&detect).collect();
+    // Behaviour that was already in the baseline (say, a tool that
+    // legitimately polls, or an endpoint that always needs a few retries)
+    // shouldn't fail every future PR. Only flag when the candidate is flagged
+    // in a larger share of traces than the baseline.
+    let base_rate = base_flagged as f64 / base.len().max(1) as f64;
+    let cand_rate = findings.len() as f64 / cand.len().max(1) as f64;
+    let status = if !findings.is_empty() && cand_rate > base_rate {
+        Status::Regressed
+    } else {
+        Status::Pass
+    };
+    Some(DetectorResult {
+        mode,
+        base_flagged,
+        base_total: base.len(),
+        cand_flagged: findings.len(),
+        cand_total: cand.len(),
+        findings,
+        status,
+    })
 }
 
 fn evaluate_metric(def: &MetricDef, stat: Statistic, cfg: &Config) -> MetricResult {
@@ -251,9 +281,10 @@ fn evaluate_metric(def: &MetricDef, stat: Statistic, cfg: &Config) -> MetricResu
     r
 }
 
-fn verdict(metrics: &[MetricResult], tool_loop: Option<&LoopResult>, strict: bool) -> Verdict {
+/// The overall verdict is the worst outcome of any metric or detector.
+fn verdict(outcomes: &[(Mode, Status)], strict: bool) -> Verdict {
     let mut v = Verdict::Pass;
-    let mut bump = |mode: Mode, status: Status| {
+    for &(mode, status) in outcomes {
         let level = match (mode, status) {
             (Mode::Fail, Status::Regressed) => Verdict::Fail,
             (Mode::Fail, Status::InsufficientSamples) if strict => Verdict::Fail,
@@ -262,12 +293,6 @@ fn verdict(metrics: &[MetricResult], tool_loop: Option<&LoopResult>, strict: boo
             _ => Verdict::Pass,
         };
         v = v.max(level);
-    };
-    for m in metrics {
-        bump(m.mode, m.status);
-    }
-    if let Some(l) = tool_loop {
-        bump(l.mode, l.status);
     }
     v
 }
@@ -402,5 +427,93 @@ mod tests {
         assert_eq!((l.base_flagged, l.cand_flagged), (0, 1));
         assert_eq!(l.status, Status::Regressed);
         assert_eq!(r.verdict, Verdict::Fail);
+    }
+
+    /// Add an agent span to trace `t` with `failures` failing `search` calls
+    /// under it, one after another.
+    fn add_retry_storm(spans: &mut Vec<NormalizedSpan>, t: u8, failures: u8) {
+        let agent = span(t, 200, SpanKind::Agent, 0);
+        for i in 0..failures {
+            let mut s = span(t, 201 + i, SpanKind::Tool, 2000 + i as u64 * 50);
+            s.parent_span_id = Some(agent.span_id);
+            s.tool_name = Some("search".into());
+            // Different arguments each time, so this is not a tool loop.
+            s.tool_args_hash = Some([i + 1; 8]);
+            s.status = crate::span::StatusCode::Error;
+            spans.push(s);
+        }
+        spans.push(agent);
+    }
+
+    /// Only the detectors can move the verdict: every metric is switched off.
+    fn detectors_only() -> Config {
+        let mut cfg = Config::default();
+        let m = &mut cfg.metrics;
+        for metric in [
+            &mut m.tokens_per_trace,
+            &mut m.steps_per_trace,
+            &mut m.error_rate,
+            &mut m.duration_ms,
+            &mut m.ttft_ms,
+        ] {
+            metric.mode = Mode::Off;
+        }
+        cfg
+    }
+
+    #[test]
+    fn new_retry_storm_warns_by_default_and_fails_when_asked() {
+        let base = run(30, 2, 500, 1);
+        let mut cand = run(30, 2, 500, 1);
+        add_retry_storm(&mut cand, 0, 3);
+
+        let mut cfg = detectors_only();
+        let r = evaluate(&base, &cand, &cfg);
+        let s = r.retry_storm.as_ref().unwrap();
+        assert_eq!((s.base_flagged, s.cand_flagged), (0, 1));
+        assert_eq!((s.base_total, s.cand_total), (30, 30));
+        assert_eq!(s.status, Status::Regressed);
+        assert_eq!(s.findings[0].name, "search");
+        assert_eq!(s.findings[0].count, 3);
+        assert_eq!(r.verdict, Verdict::Warn);
+        // Tweaked arguments each time: the loop detector stays quiet.
+        assert_eq!(r.tool_loop.as_ref().unwrap().cand_flagged, 0);
+
+        cfg.detectors.retry_storm.mode = Mode::Fail;
+        assert_eq!(evaluate(&base, &cand, &cfg).verdict, Verdict::Fail);
+
+        cfg.detectors.retry_storm.mode = Mode::Off;
+        let r = evaluate(&base, &cand, &cfg);
+        assert!(r.retry_storm.is_none());
+        assert_eq!(r.verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn retry_storm_threshold_comes_from_the_config() {
+        let base = run(30, 2, 500, 1);
+        let mut cand = run(30, 2, 500, 1);
+        add_retry_storm(&mut cand, 0, 3);
+
+        let mut cfg = detectors_only();
+        cfg.detectors.retry_storm.min_failures = 4;
+        let r = evaluate(&base, &cand, &cfg);
+        assert_eq!(r.retry_storm.as_ref().unwrap().cand_flagged, 0);
+        assert_eq!(r.verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn retry_storm_already_in_the_baseline_passes() {
+        let mut base = run(30, 2, 500, 1);
+        add_retry_storm(&mut base, 0, 3);
+        let mut cand = run(30, 2, 500, 1);
+        add_retry_storm(&mut cand, 5, 4);
+
+        let mut cfg = detectors_only();
+        cfg.detectors.retry_storm.mode = Mode::Fail;
+        let r = evaluate(&base, &cand, &cfg);
+        let s = r.retry_storm.as_ref().unwrap();
+        assert_eq!((s.base_flagged, s.cand_flagged), (1, 1));
+        assert_eq!(s.status, Status::Pass);
+        assert_eq!(r.verdict, Verdict::Pass);
     }
 }

@@ -112,6 +112,94 @@ fn record_then_gate_passes_on_noise_and_fails_on_regressions() {
 }
 
 #[test]
+fn retry_storms_warn_by_default_and_fail_when_configured() {
+    let Some(py) = python() else {
+        eprintln!("python not found; skipping");
+        return;
+    };
+    let dir = tmpdir("retry");
+    record(&dir, py, "base.parquet", &["--seed", "1"]);
+    record(
+        &dir,
+        py,
+        "cand.parquet",
+        &["--seed", "2", "--retry-rate", "0.2"],
+    );
+
+    // The injected failures also raise the error rate and the step count.
+    // Switch the metrics off so the verdict depends on retry_storm alone.
+    let metrics_off = "\
+        [metrics.tokens_per_trace]\nmode = \"off\"\n\
+        [metrics.steps_per_trace]\nmode = \"off\"\n\
+        [metrics.error_rate]\nmode = \"off\"\n\
+        [metrics.duration_ms]\nmode = \"off\"\n\
+        [metrics.ttft_ms]\nmode = \"off\"\n";
+    std::fs::write(dir.join("warn.toml"), metrics_off).unwrap();
+    std::fs::write(
+        dir.join("fail.toml"),
+        format!("{metrics_off}[detectors.retry_storm]\nmode = \"fail\"\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("high.toml"),
+        format!("{metrics_off}[detectors.retry_storm]\nmode = \"fail\"\nmin_failures = 4\n"),
+    )
+    .unwrap();
+
+    // Default mode is warn: reported, but the gate still passes.
+    let warn = vernier(
+        &dir,
+        &[
+            "diff",
+            "base.parquet",
+            "cand.parquet",
+            "--config",
+            "warn.toml",
+            "--markdown-out",
+            "report.md",
+        ],
+    );
+    assert_eq!(warn.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&warn.stdout);
+    assert!(stdout.contains("(baseline 0/60): REGRESSED (warn)"));
+    assert!(stdout.contains("failed 3x in a row under span"));
+    // The retries tweak their arguments, so tool_loop has nothing to say.
+    assert!(stdout.contains("tool_loop: 0/60 candidate traces loop"));
+    assert!(stdout.contains("result: PASS with warnings"));
+    let md = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(md.contains("trace(s) with a retry storm"));
+
+    // mode = "fail" turns the same finding into exit code 1.
+    let fail = vernier(
+        &dir,
+        &[
+            "diff",
+            "base.parquet",
+            "cand.parquet",
+            "--config",
+            "fail.toml",
+        ],
+    );
+    assert_eq!(fail.status.code(), Some(1));
+
+    // The fake agent fails exactly 3 times per storm, so a threshold of 4
+    // finds nothing.
+    let high = vernier(
+        &dir,
+        &[
+            "diff",
+            "base.parquet",
+            "cand.parquet",
+            "--config",
+            "high.toml",
+        ],
+    );
+    assert_eq!(high.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&high.stdout).contains("retry_storm: 0/60"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn child_exit_code_is_propagated_and_empty_runs_warn() {
     let Some(py) = python() else { return };
     let dir = tmpdir("exit");

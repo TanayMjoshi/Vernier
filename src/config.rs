@@ -3,7 +3,9 @@
 //! Every field has a default, so an empty file (or no file) is valid. The
 //! defaults follow one principle: only *fail* CI on signals that are close to
 //! deterministic (tokens, step counts, error rate, tool loops). Latency
-//! against live model APIs swings a lot between CI runs, so it only warns.
+//! against live model APIs swings a lot between CI runs, and a burst of
+//! failed calls is often a provider outage, so latency and retry storms only
+//! warn.
 
 use std::path::Path;
 
@@ -111,6 +113,7 @@ impl Default for MetricConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct DetectorsConfig {
     pub tool_loop: ToolLoopConfig,
+    pub retry_storm: RetryStormConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +132,27 @@ impl Default for ToolLoopConfig {
             mode: Mode::Fail,
             min_repeats: 3,
             min_ping_pong_cycles: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetryStormConfig {
+    pub mode: Mode,
+    /// Flag this many failing calls in a row to the same model or tool under
+    /// one parent span. Values below 2 disable the detector.
+    pub min_failures: usize,
+}
+
+impl Default for RetryStormConfig {
+    fn default() -> Self {
+        RetryStormConfig {
+            // Warn, not fail: against live APIs a burst of failures is often
+            // a provider rate limit or outage rather than something the code
+            // under test did, so it follows the same rule as latency.
+            mode: Mode::Warn,
+            min_failures: 3,
         }
     }
 }
@@ -170,6 +194,27 @@ mod tests {
         assert_eq!(c.gate.min_samples, 20);
         assert_eq!(c.metrics.duration_ms.mode, Mode::Warn);
         assert_eq!(c.metrics.tokens_per_trace.mode, Mode::Fail);
+        assert_eq!(c.detectors.retry_storm.mode, Mode::Warn);
+        assert_eq!(c.detectors.retry_storm.min_failures, 3);
+    }
+
+    #[test]
+    fn retry_storm_threshold_and_mode_are_configurable() {
+        let c = Config::parse(
+            r#"
+            [detectors.retry_storm]
+            min_failures = 5
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.detectors.retry_storm.min_failures, 5);
+        assert_eq!(c.detectors.retry_storm.mode, Mode::Warn, "default kept");
+
+        let c = Config::parse("[detectors.retry_storm]\nmode = \"fail\"").unwrap();
+        assert_eq!(c.detectors.retry_storm.mode, Mode::Fail);
+        assert_eq!(c.detectors.retry_storm.min_failures, 3, "default kept");
+
+        assert!(Config::parse("[detectors.retry_storm]\nmin_failure = 5").is_err());
     }
 
     #[test]
@@ -206,6 +251,11 @@ mod tests {
         assert_eq!(
             c.detectors.tool_loop.min_repeats,
             d.detectors.tool_loop.min_repeats
+        );
+        assert_eq!(c.detectors.retry_storm.mode, d.detectors.retry_storm.mode);
+        assert_eq!(
+            c.detectors.retry_storm.min_failures,
+            d.detectors.retry_storm.min_failures
         );
     }
 }

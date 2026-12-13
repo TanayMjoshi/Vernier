@@ -17,7 +17,9 @@ error_rate        mean  0.0%      0.0%       +0.0pp  [+0.0pp, +0.0pp]   ok
 duration_ms       p95   5035      7620       +51.3%  [+29.5%, +77.1%]   REGRESSED (warn)
 
 tool_loop: 16/60 candidate traces loop (baseline 0/60): REGRESSED
-  trace 174907806c5d14842eea9771503c14af: web_search called 4x in a row with identical arguments
+  trace 174907806c5d14842eea9771503c14af: get_weather called 4x in a row with identical arguments
+
+retry_storm: 0/60 candidate traces have a retry storm (baseline 0/60): ok
 
 result: FAIL
 ```
@@ -34,7 +36,8 @@ result: FAIL
   caught in 10 of 10 runs.
 - **Fails on signals that are actually stable.** Tokens, step counts, error rate and
   tool loops fail the build. Latency against live model APIs is too noisy for that,
-  so it only warns by default.
+  and a burst of failed calls is often the provider's fault, so latency and retry
+  storms only warn by default.
 
 Vernier sits next to output-quality tools like promptfoo or DeepEval, not instead of
 them: they check *what* the agent answered, Vernier checks *how* it got there.
@@ -138,7 +141,7 @@ jobs:
 ```
 
 The report shows up on the job summary page, with collapsible details for every
-looping trace, and is also written to `vernier-report.md` (output `report`) if you
+flagged trace, and is also written to `vernier-report.md` (output `report`) if you
 want to post it as a PR comment.
 
 | Input | Default | |
@@ -198,6 +201,29 @@ calls alternate `A → B → A → B`. Arguments are compared by a hash of canon
 JSON. It fails only if the candidate loops in a larger share of traces than the
 baseline, so a tool that legitimately polls won't break every PR.
 
+**Retry storms.** `retry_storm` flags a trace when 3+ calls in a row to the same
+model or tool fail under one parent span. A call fails when its span status is
+`ERROR`. Tool calls and LLM calls are counted separately, so
+`search fails → LLM reads the error → search fails → …` is one streak; a
+successful call of the same kind, or a call to a different model or tool, ends it.
+Arguments are ignored: retrying with tweaked arguments and still failing counts.
+Calls that overlap in time are a parallel fan-out, not retries, and don't count.
+Like `tool_loop`, it compares the share of flagged traces against the baseline.
+
+```toml
+[detectors.retry_storm]
+mode = "warn"       # "fail" to break the build, "off" to skip
+min_failures = 3    # failing calls in a row
+```
+
+It warns by default because, against live APIs, three failures in a row are often a
+rate limit or an outage rather than something your change did. Two limits to know
+about: Vernier only sees retries that are exported as separate spans (many SDKs
+retry inside a single span), and a tool retried with *identical* arguments is
+reported by both `tool_loop` and `retry_storm`.
+
+To see one, add `--retry-rate 0.1` to the fake agent in the quickstart.
+
 All thresholds live in [`vernier.example.toml`](vernier.example.toml).
 
 ## Supported attributes
@@ -237,7 +263,7 @@ explaining its design choices.
 
 ## Roadmap
 
-- More detectors: `retry_storm`, `step_explosion`
+- More detectors: `step_explosion`
 - JUnit XML output
 - `vernier serve`: a long-running collector with a write-ahead log, for baselines
   built from production traffic

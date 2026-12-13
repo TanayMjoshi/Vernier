@@ -10,7 +10,7 @@ and tool calls.
     vernier gate --baseline base.parquet -- python3 examples/fake_agent.py --token-scale 1.4
 
 Flags let you inject the regressions Vernier is built to catch:
-token bloat, extra steps, tool-call loops and errors.
+token bloat, extra steps, tool-call loops, retry storms and errors.
 """
 
 import argparse
@@ -126,6 +126,15 @@ def build_run(rng, i, a):
             for _ in range(3):
                 t.llm(agent, a.model, 400, 40, a.streaming)
                 t.tool(agent, tool, args)
+        # Checked before drawing a random number, so that runs without
+        # --retry-rate produce exactly the same traces as they always did.
+        if a.retry_rate > 0 and rng.random() < a.retry_rate:
+            # A retry storm: the tool keeps failing and the model keeps
+            # trying it again, tweaking the arguments each time (so this is
+            # not a tool loop).
+            for attempt in range(3):
+                t.llm(agent, a.model, 400, 40, a.streaming)
+                t.tool(agent, tool, dict(args, attempt=attempt), error=True)
     # Final answer.
     t.llm(agent, a.model, int(600 * a.token_scale), int(200 * a.token_scale), a.streaming)
     return t.spans
@@ -162,6 +171,7 @@ def main():
     p.add_argument("--extra-steps", type=int, default=0, help="extra LLM+tool steps per run")
     p.add_argument("--loop-rate", type=float, default=0.0, help="chance per step of a 3x identical tool loop")
     p.add_argument("--error-rate", type=float, default=0.0, help="chance per tool call of failing")
+    p.add_argument("--retry-rate", type=float, default=0.0, help="chance per step of 3 failed retries of one tool")
     p.add_argument("--streaming", action="store_true", help="emit first-token events (TTFT)")
     a = p.parse_args()
 
