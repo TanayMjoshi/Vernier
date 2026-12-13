@@ -1,0 +1,45 @@
+# vernier.toml: every value below is the built-in default.
+# Delete anything you don't want to change.
+
+[gate]
+min_samples = 20          # traces per run needed before comparing mean / p50
+min_samples_tail = 50     # traces per run needed before comparing p95 / p99
+resamples = 2000          # bootstrap resamples
+confidence = 0.95         # width of the confidence interval
+seed = 407704133357       # fixed seed: same inputs always give the same verdict
+strict = false            # true = "not enough samples" fails the gate instead of warning
+
+# mode: "fail" (regression fails CI), "warn" (reported only) or "off".
+# tolerance: allowed increase before flagging. 0.15 = +15%.
+# A metric is a regression only if BOTH the measured increase is above the
+# tolerance AND the confidence interval's lower bound is above zero.
+
+[metrics.tokens_per_trace]
+mode = "fail"
+stats = ["mean", "p50", "p95"]
+tolerance = 0.15
+
+[metrics.steps_per_trace]   # LLM calls + tool calls per trace
+mode = "fail"
+stats = ["mean", "p95"]
+tolerance = 0.20
+
+[metrics.error_rate]        # share of traces with any error span
+mode = "fail"
+stats = ["mean"]
+tolerance = 0.05          # absolute: +5 percentage points
+
+[metrics.duration_ms]       # wall clock per trace; noisy against live APIs
+mode = "warn"
+stats = ["p50", "p95"]
+tolerance = 0.25
+
+[metrics.ttft_ms]           # time to first token; only for streaming spans
+mode = "warn"
+stats = ["p50", "p95"]
+tolerance = 0.25
+
+[detectors.tool_loop]
+mode = "fail"
+min_repeats = 3           # same tool + same arguments N times in a row
+min_ping_pong_cycles = 2  # A,B,A,B oscillation; 0 disables

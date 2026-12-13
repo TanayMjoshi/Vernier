@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo test --all-targets
+
+  # Dogfood: run the README quickstart against the fake agent and show the
+  # report on the workflow summary page.
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Record a baseline
+        run: ./target/release/vernier record --out base.parquet -- python3 examples/fake_agent.py --seed 1
+      - name: Gate an unchanged candidate (must pass)
+        run: ./target/release/vernier gate --baseline base.parquet -- python3 examples/fake_agent.py --seed 2
+      - name: Gate a regressed candidate (must fail with exit 1)
+        run: |
+          set +e
+          ./target/release/vernier gate --baseline base.parquet -- \
+            python3 examples/fake_agent.py --seed 3 --token-scale 1.4 --loop-rate 0.1
+          code=$?
+          test "$code" -eq 1
